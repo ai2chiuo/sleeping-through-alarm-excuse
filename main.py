@@ -64,6 +64,16 @@ def validate(text):
         )
     if "\n" in text or "\r" in text:
         raise ValueError("entry must be a single line")
+    # Reject control characters (tabs included) and zero-width or
+    # bidi-formatting characters: the gate counts characters, so an
+    # invisible one would spend budget, render unpredictably for the
+    # judge, and could smuggle a second visual line into one line.
+    invisible = {"\u200b", "\u200c", "\u200d", "\ufeff"}
+    for ch in text:
+        if ord(ch) < 0x20 or ord(ch) == 0x7F or ch in invisible:
+            raise ValueError(f"entry contains invisible character U+{ord(ch):04X}")
+    if "  " in text:
+        raise ValueError("entry must not contain double spaces")
     if not text.strip():
         raise ValueError("entry must not be only whitespace")
     if text != text.strip():
@@ -74,6 +84,13 @@ def validate(text):
 
 
 def main(argv):
+    unknown = [arg for arg in argv[1:] if arg != "--check"]
+    if unknown:
+        # A mistyped flag must fail loudly instead of silently writing
+        # the entry when the caller only meant to inspect it.
+        print(f"unknown argument(s): {' '.join(unknown)}", file=sys.stderr)
+        print("usage: main.py [--check]", file=sys.stderr)
+        return 2
     entry = validate(ENTRY)
     if "--check" in argv[1:]:
         print(entry)
@@ -91,6 +108,11 @@ def main(argv):
     tmp_path = OUTPUT_PATH + ".tmp"
     with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(entry + "\n")
+        fh.flush()
+        # Flush to disk before the atomic swap, so a crash between
+        # write and replace cannot leave an empty or torn entry.txt
+        # behind for the grader to read.
+        os.fsync(fh.fileno())
     os.chmod(tmp_path, 0o644)
     os.replace(tmp_path, OUTPUT_PATH)
     # Read back what actually landed and re-validate it, newline and
